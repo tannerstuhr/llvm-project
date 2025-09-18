@@ -48,6 +48,40 @@ project(LLVM
   VERSION ${LLVM_VERSION_MAJOR}.${LLVM_VERSION_MINOR}.${LLVM_VERSION_PATCH}
   LANGUAGES C CXX ASM)
 
+###########################################################################
+# OptSched ROCm/HIP bridge (mirrors old behavior, but without global leakage)
+# - Exposes ROCm/HIP include dirs and libs via an INTERFACE target
+# - Does NOT call enable_language(HIP) here
+# - Does NOT use global include_directories() at the root
+# Subdirs (e.g., OptSched) can opt in with: target_link_libraries(OptSched PRIVATE OptSchedROCm)
+###########################################################################
+option(OPTSCHED_ENABLE_HIP "Expose ROCm/HIP includes/libs for OptSched (opt-in)" ON)
+set(ROCM_PATH "/opt/rocm" CACHE PATH "ROCm installation prefix")
+
+if (OPTSCHED_ENABLE_HIP)
+  # Mirror the old top-level discovery, but keep it scoped.
+  list(APPEND CMAKE_PREFIX_PATH "${ROCM_PATH}/lib/cmake")
+  find_package(hip CONFIG REQUIRED PATHS "${ROCM_PATH}")
+  # hiprand is optional; enable if available.
+  find_package(hiprand CONFIG QUIET PATHS "${ROCM_PATH}")
+
+  # Non-polluting bridge target: consumers opt in explicitly.
+  add_library(OptSchedROCm INTERFACE)
+  target_include_directories(OptSchedROCm INTERFACE
+    "${ROCM_PATH}/include"
+    "${ROCM_PATH}/hiprand/include"
+    "${ROCM_PATH}/rocrand/include")
+  target_link_libraries(OptSchedROCm INTERFACE hip::host hip::device)
+  if (TARGET hiprand)
+    target_link_libraries(OptSchedROCm INTERFACE hiprand)
+  endif()
+
+  # Preserve the "old-style" knob without forcing it globally.
+  set(AMDGPU_TARGETS "$ENV{AMDGPU_ARCH}" CACHE STRING+      "AMD GPU targets to compile for (used by OptSched)" FORCE)
+
+  message(STATUS "OptSchedROCm interface enabled (ROCM_PATH=${ROCM_PATH})")
+endif()
+
 if (NOT DEFINED CMAKE_INSTALL_LIBDIR AND DEFINED LLVM_LIBDIR_SUFFIX)
   # Must go before `include(GNUInstallDirs)`.
   set(CMAKE_INSTALL_LIBDIR "lib${LLVM_LIBDIR_SUFFIX}")
@@ -667,7 +701,7 @@ if(LLVM_EXPERIMENTAL_TARGETS_TO_BUILD STREQUAL "all")
   set(LLVM_EXPERIMENTAL_TARGETS_TO_BUILD ${LLVM_ALL_EXPERIMENTAL_TARGETS})
 endif()
 
-if("flang" IN_LIST LLVM_ENABLE_PROJECTS AND 
+if("flang" IN_LIST LLVM_ENABLE_PROJECTS AND
    "AArch64" IN_LIST LLVM_TARGETS_TO_BUILD AND
    NOT ("compiler-rt" IN_LIST LLVM_ENABLE_RUNTIMES OR "compiler-rt" IN_LIST LLVM_ENABLE_PROJECTS))
   message(STATUS "Enabling compiler-rt as a dependency of Flang")
@@ -706,18 +740,6 @@ else()
 endif()
 
 option(LLVM_ENABLE_EXPENSIVE_CHECKS "Enable expensive checks" OFF)
-
-# While adding scalable vector support to LLVM, we temporarily want to
-# allow an implicit conversion of TypeSize to uint64_t, and to allow
-# code to get the fixed number of elements from a possibly scalable vector.
-# This CMake flag enables a more strict mode where it asserts that the type
-# is not a scalable vector type.
-#
-# Enabling this flag makes it easier to find cases where the compiler makes
-# assumptions on the size being 'fixed size', when building tests for
-# SVE/SVE2 or other scalable vector architectures.
-option(LLVM_ENABLE_STRICT_FIXED_SIZE_VECTORS
-       "Enable assertions that type is not scalable in implicit conversion from TypeSize to uint64_t and calls to getNumElements" OFF)
 
 set(LLVM_ABI_BREAKING_CHECKS "WITH_ASSERTS" CACHE STRING
   "Enable abi-breaking checks.  Can be WITH_ASSERTS, FORCE_ON or FORCE_OFF.")
@@ -957,7 +979,8 @@ if (LLVM_LINK_LLVM_DYLIB AND BUILD_SHARED_LIBS)
 endif()
 
 option(LLVM_OPTIMIZED_TABLEGEN "Force TableGen to be built with optimization" OFF)
-if(CMAKE_CROSSCOMPILING OR (LLVM_OPTIMIZED_TABLEGEN AND (LLVM_ENABLE_ASSERTIONS OR CMAKE_CONFIGURATION_TYPES)))
+if(CMAKE_CROSSCOMPILING OR (LLVM_OPTIMIZED_TABLEGEN AND (LLVM_ENABLE_ASSERTIONS
+  OR CMAKE_CONFIGURATION_TYPES OR LLVM_USE_SANITIZER)))
   set(LLVM_USE_HOST_TOOLS ON)
 endif()
 
@@ -1378,6 +1401,17 @@ if( LLVM_INCLUDE_TOOLS )
   add_subdirectory(tools)
 endif()
 
+# We need to setup KillTheDoctor before setting up the runtimes build because
+# the runtimes build needs to add a KillTheDoctor dep for compiler-rt on
+# Windows.
+if (LLVM_INCLUDE_TESTS)
+  if (WIN32)
+    # This utility is used to prevent crashing tests from calling Dr. Watson on
+    # Windows.
+    add_subdirectory(utils/KillTheDoctor)
+  endif()
+endif()
+
 if( LLVM_INCLUDE_RUNTIMES )
   add_subdirectory(runtimes)
 endif()
@@ -1401,12 +1435,6 @@ if( LLVM_INCLUDE_TESTS )
   add_subdirectory(utils/lit)
   add_subdirectory(test)
   add_subdirectory(unittests)
-
-  if (WIN32)
-    # This utility is used to prevent crashing tests from calling Dr. Watson on
-    # Windows.
-    add_subdirectory(utils/KillTheDoctor)
-  endif()
 
   umbrella_lit_testsuite_end(check-all)
   get_property(LLVM_ALL_LIT_DEPENDS GLOBAL PROPERTY LLVM_ALL_LIT_DEPENDS)
@@ -1563,3 +1591,4 @@ if (XCODE)
     set_target_properties(${target} PROPERTIES XCODE_GENERATE_SCHEME ON)
   endforeach()
 endif()
+

@@ -219,3 +219,14 @@ add_subdirectory(MCA)
 add_subdirectory(MCTargetDesc)
 add_subdirectory(TargetInfo)
 add_subdirectory(Utils)
+
+# --- OptSched integration ---
+add_subdirectory(OptSched)
+# OptSched’s public headers should only be needed by OptSched itself; keep this
+# include path only if AMDGPU sources directly include OptSched headers.
+target_include_directories(LLVMAMDGPUCodeGen PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/OptSched/include)
+
+
+target_link_libraries(LLVMAMDGPUCodeGen PRIVATE LLVMOptSched)
+
